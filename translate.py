@@ -71,22 +71,32 @@ def model_slug(name: str) -> str:
     return name.replace("/", "_")
 
 
+_emb_cache = {}
+
 def load_embeddings(model_name: str, split: str, emb_dir: Path = None) -> np.ndarray:
-    """Load embeddings for a model/split. Tries single .npy first, then shards."""
+    """Load embeddings for a model/split. Cached to avoid redundant disk I/O."""
+    cache_key = (model_name, split, str(emb_dir or EMBED_DIR))
+    if cache_key in _emb_cache:
+        return _emb_cache[cache_key]
+
     slug = model_slug(model_name)
     d = (emb_dir or EMBED_DIR) / slug
 
     # Single file (BEIR datasets — no sharding needed)
     single = d / f"{split}.npy"
     if single.exists():
-        return np.load(single).astype(np.float32)
+        arr = np.load(single).astype(np.float32)
+        _emb_cache[cache_key] = arr
+        return arr
 
     # Sharded (MS MARCO 1M)
     shards = sorted(d.glob(f"{split}_shard_*.npy"))
     if not shards:
         raise FileNotFoundError(f"No embeddings for {slug}/{split} in {d}")
     arrs = [np.load(s).astype(np.float32) for s in shards]
-    return np.concatenate(arrs, axis=0)
+    arr = np.concatenate(arrs, axis=0)
+    _emb_cache[cache_key] = arr
+    return arr
 
 
 def recall_at_k(query_emb, doc_emb, qrels_df, k=10):
@@ -125,14 +135,24 @@ def normalize(X):
 # ── Translation methods ─────────────────────────────────────────────────────
 
 def orthogonal_procrustes(A, B):
-    """Orthogonal Procrustes (same dim only). Baseline from procrustes.py."""
-    U, _, Vt = np.linalg.svd(A.T @ B)
-    return U @ Vt
+    """Orthogonal Procrustes (same dim only). GPU-accelerated."""
+    import torch as _torch
+    At = _torch.from_numpy(A).cuda()
+    Bt = _torch.from_numpy(B).cuda()
+    U, _, Vt = _torch.linalg.svd(At.T @ Bt)
+    M = (U @ Vt).cpu().numpy()
+    del At, Bt
+    return M
 
 
 def least_squares(A, B):
-    """Unconstrained least squares (any dim). Baseline from procrustes.py."""
-    M, _, _, _ = np.linalg.lstsq(A, B, rcond=None)
+    """Unconstrained least squares (any dim). GPU-accelerated."""
+    import torch as _torch
+    At = _torch.from_numpy(A).cuda()
+    Bt = _torch.from_numpy(B).cuda()
+    result = _torch.linalg.lstsq(At, Bt)
+    M = result.solution.cpu().numpy()
+    del At, Bt
     return M
 
 
