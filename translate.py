@@ -21,6 +21,11 @@ Usage:
     python translate.py --method ridge --all-pairs \
         --emb-dir /workspace/data/embeddings_1m \
         --corpus-dir /workspace/data/corpus_1m
+
+    # Day 7: Train on MS MARCO, evaluate on BEIR dataset
+    python translate.py --method procrustes --all-pairs --eval-dataset scifact
+    python translate.py --method ridge --all-pairs --eval-dataset fiqa
+    python translate.py --method ridge --all-pairs --eval-dataset nfcorpus
 """
 
 import argparse
@@ -46,6 +51,7 @@ def _ensure_torch():
 EMBED_DIR = Path("/workspace/data/embeddings_1m")
 CORPUS_DIR = Path("/workspace/data/corpus_1m")
 RESULTS_DIR = Path("/workspace/data/translate_results")
+BEIR_DIR = Path("/workspace/data/beir")
 
 MODELS = [
     "intfloat/e5-base-v2",
@@ -65,27 +71,46 @@ def model_slug(name: str) -> str:
     return name.replace("/", "_")
 
 
-def load_embeddings(model_name: str, split: str) -> np.ndarray:
-    """Load all shards for a model/split, cast to float32."""
+def load_embeddings(model_name: str, split: str, emb_dir: Path = None) -> np.ndarray:
+    """Load embeddings for a model/split. Tries single .npy first, then shards."""
     slug = model_slug(model_name)
-    d = EMBED_DIR / slug
+    d = (emb_dir or EMBED_DIR) / slug
+
+    # Single file (BEIR datasets — no sharding needed)
+    single = d / f"{split}.npy"
+    if single.exists():
+        return np.load(single).astype(np.float32)
+
+    # Sharded (MS MARCO 1M)
     shards = sorted(d.glob(f"{split}_shard_*.npy"))
     if not shards:
-        raise FileNotFoundError(f"No shards for {slug}/{split}")
+        raise FileNotFoundError(f"No embeddings for {slug}/{split} in {d}")
     arrs = [np.load(s).astype(np.float32) for s in shards]
     return np.concatenate(arrs, axis=0)
 
 
 def recall_at_k(query_emb, doc_emb, qrels_df, k=10):
     """Brute-force cosine recall@k (embeddings assumed L2-normalized)."""
-    scores = query_emb @ doc_emb.T
+    import torch as _torch
+    q = _torch.from_numpy(query_emb).cuda()
+    d = _torch.from_numpy(doc_emb).cuda()
+    scores = (q @ d.T).cpu().numpy()
+    del q, d
+
+    # Pre-compute top-k per unique query using argpartition (O(n) vs O(n log n))
+    unique_qis = qrels_df["query_row"].unique()
+    topk_cache = {}
+    for qi in unique_qis:
+        row = scores[int(qi)]
+        idx = np.argpartition(row, -k)[-k:]
+        topk_cache[int(qi)] = set(idx)
+
     hits = 0
     total = 0
     for _, row in qrels_df.iterrows():
         qi = int(row["query_row"])
         di = int(row["corpus_row"])
-        top_k = np.argsort(scores[qi])[::-1][:k]
-        if di in top_k:
+        if di in topk_cache[qi]:
             hits += 1
         total += 1
     return hits / total if total > 0 else 0.0
@@ -282,18 +307,22 @@ def fit_mlp(src_fit, tgt_fit, src_val, tgt_val, src_dim, tgt_dim,
 
 # ── Main evaluation loop ────────────────────────────────────────────────────
 
-def run_pair(source, target, method, train_size=5000, val_frac=0.2, seed=42):
+def run_pair(source, target, method, train_size=5000, val_frac=0.2, seed=42,
+             eval_dataset=None, eval_emb_dir=None, eval_corpus_dir=None):
     """
     Run one source→target translation with the specified method.
-    Uses the same train/test split logic as procrustes.py, but adds
-    a validation split carved from the training set for hyperparameter
-    selection (ridge).
+
+    Training always uses MS MARCO embeddings from EMBED_DIR / CORPUS_DIR.
+
+    If eval_dataset is set, evaluation uses BEIR embeddings from eval_emb_dir
+    and qrels from eval_corpus_dir instead of the MS MARCO test split.
     """
+    eval_label = f" [eval={eval_dataset}]" if eval_dataset else ""
     print(f"\n{'='*60}")
-    print(f"  {method}: {source} → {target}")
+    print(f"  {method}: {source} → {target}{eval_label}")
     print(f"{'='*60}")
 
-    # Load embeddings
+    # Load MS MARCO embeddings (always used for training)
     src_docs = load_embeddings(source, "corpus")
     src_queries = load_embeddings(source, "queries")
     tgt_docs = load_embeddings(target, "corpus")
@@ -334,7 +363,7 @@ def run_pair(source, target, method, train_size=5000, val_frac=0.2, seed=42):
     src_train_all = np.concatenate([src_docs[train_idx], src_queries], axis=0)
     tgt_train_all = np.concatenate([tgt_docs[train_idx], tgt_queries], axis=0)
 
-    # ── Fit ──
+    # ── Fit (always on MS MARCO) ──
     extra_info = {}
     t0 = time.time()
 
@@ -367,33 +396,58 @@ def run_pair(source, target, method, train_size=5000, val_frac=0.2, seed=42):
     print(f"  method: {method_label}, fit in {fit_time:.3f}s")
 
     # ── Translate & evaluate ──
-    if M is not None:
-        translated_queries = normalize(src_queries @ M)
+    if eval_dataset:
+        # ── Out-of-domain evaluation on BEIR ──
+        eval_src_queries = load_embeddings(source, "queries", emb_dir=eval_emb_dir)
+        eval_tgt_queries = load_embeddings(target, "queries", emb_dir=eval_emb_dir)
+        eval_tgt_docs = load_embeddings(target, "corpus", emb_dir=eval_emb_dir)
+        eval_qrels_df = pd.read_parquet(eval_corpus_dir / "qrels.parquet")
+
+        if M is not None:
+            translated_queries = normalize(eval_src_queries @ M)
+        else:
+            translated_queries = normalize(translate_fn(eval_src_queries))
+
+        n_eval_queries = eval_qrels_df["query_row"].nunique()
+        print(f"  eval ({eval_dataset}): {len(eval_qrels_df)} qrels, "
+              f"{n_eval_queries} queries, {eval_tgt_docs.shape[0]} docs")
+
+        if len(eval_qrels_df) == 0:
+            print("  SKIP — no qrels in eval dataset")
+            return None
+
+        recall_trans = recall_at_k(translated_queries, eval_tgt_docs, eval_qrels_df, k=10)
+        recall_native = recall_at_k(eval_tgt_queries, eval_tgt_docs, eval_qrels_df, k=10)
+
     else:
-        translated_queries = normalize(translate_fn(src_queries))
+        # ── In-domain evaluation on MS MARCO test split (original behavior) ──
+        if M is not None:
+            translated_queries = normalize(src_queries @ M)
+        else:
+            translated_queries = normalize(translate_fn(src_queries))
 
-    # Filter qrels to test set
-    test_set = set(test_idx.tolist())
-    test_qrels = qrels_df[qrels_df["corpus_row"].isin(test_set)].copy()
-    test_idx_list = test_idx.tolist()
-    old_to_new = {old: new for new, old in enumerate(test_idx_list)}
-    test_qrels["corpus_row"] = test_qrels["corpus_row"].map(old_to_new)
-    test_qrels = test_qrels.dropna(subset=["corpus_row"])
-    test_qrels["corpus_row"] = test_qrels["corpus_row"].astype(int)
+        # Filter qrels to test set
+        test_set = set(test_idx.tolist())
+        test_qrels = qrels_df[qrels_df["corpus_row"].isin(test_set)].copy()
+        test_idx_list = test_idx.tolist()
+        old_to_new = {old: new for new, old in enumerate(test_idx_list)}
+        test_qrels["corpus_row"] = test_qrels["corpus_row"].map(old_to_new)
+        test_qrels = test_qrels.dropna(subset=["corpus_row"])
+        test_qrels["corpus_row"] = test_qrels["corpus_row"].astype(int)
 
-    n_test_queries = test_qrels["query_row"].nunique()
-    print(f"  test qrels: {len(test_qrels)} pairs, {n_test_queries} unique queries")
+        n_test_queries = test_qrels["query_row"].nunique()
+        print(f"  test qrels: {len(test_qrels)} pairs, {n_test_queries} unique queries")
 
-    if len(test_qrels) == 0:
-        print("  SKIP — no qrels in test split")
-        return None
+        if len(test_qrels) == 0:
+            print("  SKIP — no qrels in test split")
+            return None
 
-    tgt_test_docs = tgt_docs[test_idx]
+        tgt_test_docs = tgt_docs[test_idx]
 
-    recall_trans = recall_at_k(translated_queries, tgt_test_docs, test_qrels, k=10)
+        recall_trans = recall_at_k(translated_queries, tgt_test_docs, test_qrels, k=10)
 
-    # Native ceiling: target queries against target test docs
-    recall_native = recall_at_k(tgt_queries, tgt_test_docs, test_qrels, k=10)
+        # Native ceiling: target queries against target test docs
+        recall_native = recall_at_k(tgt_queries, tgt_test_docs, test_qrels, k=10)
 
     ratio = recall_trans / recall_native if recall_native > 0 else 0.0
 
@@ -404,6 +458,7 @@ def run_pair(source, target, method, train_size=5000, val_frac=0.2, seed=42):
         "target": target,
         "method": method,
         "method_label": method_label,
+        "eval_dataset": eval_dataset or "msmarco",
         "src_dim": src_dim,
         "tgt_dim": tgt_dim,
         "train_size": train_size,
@@ -431,17 +486,38 @@ def main():
     ap.add_argument("--emb-dir", type=str, default=None)
     ap.add_argument("--corpus-dir", type=str, default=None)
     ap.add_argument("--results-dir", type=str, default=None)
+    ap.add_argument("--eval-dataset", type=str, default=None,
+                    choices=["scifact", "fiqa", "nfcorpus"],
+                    help="Evaluate on a BEIR dataset instead of MS MARCO test split. "
+                         "Training still uses MS MARCO.")
+    ap.add_argument("--beir-dir", type=str, default=None,
+                    help="Base directory for BEIR data (default: /workspace/data/beir)")
     args = ap.parse_args()
 
-    global EMBED_DIR, CORPUS_DIR, RESULTS_DIR
+    global EMBED_DIR, CORPUS_DIR, RESULTS_DIR, BEIR_DIR
     if args.emb_dir:
         EMBED_DIR = Path(args.emb_dir)
     if args.corpus_dir:
         CORPUS_DIR = Path(args.corpus_dir)
     if args.results_dir:
         RESULTS_DIR = Path(args.results_dir)
+    if args.beir_dir:
+        BEIR_DIR = Path(args.beir_dir)
 
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    # Resolve eval dataset paths
+    eval_dataset = args.eval_dataset
+    eval_emb_dir = None
+    eval_corpus_dir = None
+    if eval_dataset:
+        eval_emb_dir = BEIR_DIR / eval_dataset / "embeddings"
+        eval_corpus_dir = BEIR_DIR / eval_dataset
+
+    # Use a separate results dir per eval dataset so files don't clobber each other
+    if eval_dataset:
+        results_dir = RESULTS_DIR / f"beir_{eval_dataset}"
+    else:
+        results_dir = RESULTS_DIR
+    results_dir.mkdir(parents=True, exist_ok=True)
 
     # Build pair list
     if args.all_pairs:
@@ -464,20 +540,23 @@ def main():
             result = run_pair(src, tgt, method,
                               train_size=args.train_size,
                               val_frac=args.val_frac,
-                              seed=args.seed)
+                              seed=args.seed,
+                              eval_dataset=eval_dataset,
+                              eval_emb_dir=eval_emb_dir,
+                              eval_corpus_dir=eval_corpus_dir)
             if result:
                 all_results.append(result)
 
     # Save JSON
-    out_json = RESULTS_DIR / "results.json"
+    out_json = results_dir / "results.json"
     with open(out_json, "w") as f:
         json.dump(all_results, f, indent=2)
     print(f"\nResults saved to {out_json}")
 
     # Save CSV (for easy plotting later)
     if all_results:
-        out_csv = RESULTS_DIR / "results.csv"
-        keys = ["method", "source", "target", "src_dim", "tgt_dim",
+        out_csv = results_dir / "results.csv"
+        keys = ["method", "source", "target", "eval_dataset", "src_dim", "tgt_dim",
                 "recall@10_translated", "recall@10_native_target", "ratio",
                 "fit_time_s", "train_size"]
         # Only include keys that exist in results
@@ -489,6 +568,7 @@ def main():
         print(f"CSV saved to {out_csv}")
 
     # Summary table
+    ds_label = f" [{eval_dataset}]" if eval_dataset else ""
     print(f"\n{'='*90}")
     print(f"{'Method':>12} {'Source':>18} {'Target':>18} {'Trans':>8} {'Native':>8} {'Ratio':>8} {'Time':>6}")
     print(f"{'-'*90}")
@@ -501,7 +581,7 @@ def main():
               f"{r['ratio']:>8.5f} "
               f"{r['fit_time_s']:>5.1f}s")
 
-    print(f"\n{'='*90}")
+    print(f"{'='*90}{ds_label}")
 
 
 if __name__ == "__main__":
