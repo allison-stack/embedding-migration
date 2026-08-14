@@ -62,16 +62,15 @@ Translators trained on MS MARCO and evaluated on BEIR datasets (SciFact, FiQA, N
 
 ```
 embedding-migration/
-  embed.py               # Embed corpus/queries with any HF model
-  translate.py           # Train translators (Procrustes, ridge, MLP) and evaluate recall
-  fewshot_curve.py       # Few-shot learning curve experiment
-  relative_repr.py       # Relative representations (Moschella et al.) baseline
   prepare_corpus.py      # Convert MS MARCO to parquet + manifest
   prepare_corpus_1m.py   # Scale corpus to 1M passages
   prepare_beir.py        # Convert BEIR datasets to parquet + manifest
-  eval_retrieval.py      # Compute native recall@10 ceilings
-  verify_corpus.py       # Verify alignment invariant (row N = doc N)
+  embed.py               # Embed corpus/queries with any HF model
   sanity_checks.py       # Pre-flight checks before embedding
+  eval_retrieval.py      # Compute native recall@10 ceilings
+  translate.py           # Train translators (Procrustes, ridge, MLP) and evaluate recall
+  fewshot_curve.py       # Few-shot learning curve experiment
+  relative_repr.py       # Relative representations (Moschella et al.) baseline
   make_figures.py        # Generate all figures from results
   FINDINGS.md            # Detailed findings and data inventory
   figures/               # Generated PNG figures
