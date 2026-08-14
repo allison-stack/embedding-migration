@@ -10,15 +10,13 @@ We embedded ~1M MS MARCO passages with 6 embedding models across 3 dimensionalit
 
 Linear translation achieves 95-100% of native retrieval quality with as few as 50 aligned document pairs. For compatible model pairs, Procrustes at n=50 matches or exceeds Procrustes at n=5000:
 
-```
-BGE -> E5       n=50: 0.996    n=5000: 0.974
-Qwen-4B -> E5   n=50: 1.000    n=5000: 0.989
-Qwen-4B -> 0.6B n=50: 1.000    n=5000: 1.006
-```
+![Few-shot learning curve](figures/fewshot_curve.png)
 
 ### Prefix mismatch is the real obstacle, not dimension mismatch
 
 E5->GTE (both 768-dim) scores 0.090 with Procrustes because E5 uses `query:`/`passage:` prefixes while GTE uses none. Meanwhile GTE->Qwen-0.6B (768->1024) scores 0.858. Ridge regression rescues prefix-mismatched pairs: E5->GTE jumps from 0.090 to 0.814.
+
+![Heatmap: Procrustes vs Ridge](figures/heatmap_procrustes_vs_ridge.png)
 
 ### Method comparison on MS MARCO (30 pairs each)
 
@@ -30,6 +28,8 @@ E5->GTE (both 768-dim) scores 0.090 with Procrustes because E5 uses `query:`/`pa
 | MLP (InfoNCE) | None -- no improvement over linear | 0.942 (Qwen-4B->E5) | 0.824 (E5->GTE) |
 | Relative repr (1000 anchors) | None -- training-free but low quality | 0.588 (Qwen-4B->0.6B) | 0.000 (E5->GTE) |
 
+![Method comparison](figures/method_comparison.png)
+
 ### Cross-domain generalization
 
 Translators trained on MS MARCO and evaluated on BEIR datasets (SciFact, FiQA, NFCorpus):
@@ -37,6 +37,8 @@ Translators trained on MS MARCO and evaluated on BEIR datasets (SciFact, FiQA, N
 - Same-family pairs generalize well: Qwen-4B->Qwen-0.6B scores 0.94-1.01 across all domains
 - BGE->E5 holds at 0.87-0.97
 - Prefix-mismatched pairs degrade 10-30%, worst on financial text (FiQA)
+
+![Cross-domain generalization](figures/cross_domain_beir.png)
 
 ## Models
 
@@ -70,7 +72,9 @@ embedding-migration/
   eval_retrieval.py      # Compute native recall@10 ceilings
   verify_corpus.py       # Verify alignment invariant (row N = doc N)
   sanity_checks.py       # Pre-flight checks before embedding
+  make_figures.py        # Generate all figures from results
   FINDINGS.md            # Detailed findings and data inventory
+  figures/               # Generated PNG figures
 ```
 
 ## Usage
