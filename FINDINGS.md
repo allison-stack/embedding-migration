@@ -91,7 +91,24 @@ Translators trained on MS MARCO and evaluated on BEIR datasets show consistent d
 
 Qwen-family pairs generalize well. Prefix-mismatched pairs degrade the most on financial text (FiQA).
 
-### 7. MLP adds nothing over linear methods
+### 7. Relative representations fail at retrieval scale
+
+Relative representations (Moschella et al., 2023) -- a training-free method that represents each vector by its cosine similarities to shared anchor documents -- perform far worse than linear translation on 1M-doc retrieval:
+
+| Pair | Rel. repr (1000 anchors) | Procrustes (n=50) |
+|---|---|---|
+| BGE -> E5 | 0.391 | 0.996 |
+| Qwen-4B -> Qwen-0.6B | 0.588 | 1.000 |
+| GTE -> Qwen-0.6B | 0.386 | 1.000 |
+| Qwen-4B -> E5 | 0.209 | 1.000 |
+| E5 -> GTE | 0.000 | 0.090 |
+| E5 -> Qwen-4B | 0.000 | 1.000 |
+
+The method has two fundamental problems at this scale: (1) projecting onto N anchors compresses information -- even the "native relative" ceiling (same model on both sides, through anchors) only reaches 0.64-0.90, well below native retrieval; (2) prefix-mismatched pairs (E5->GTE, E5->Qwen-4B) produce zero recall because the anchor similarity distributions are completely incompatible across models.
+
+The negative result confirms that linear translation is doing real geometric work that cannot be replicated by comparing relative similarities.
+
+### 8. MLP adds nothing over linear methods
 
 All 30 MLP pairs on MS MARCO (2-layer MLP with InfoNCE contrastive loss) were compared against Procrustes. MLP matched or slightly underperformed Procrustes on compatible pairs, and provided modest improvement on mismatch pairs -- but ridge achieves the same rescue effect with far less complexity.
 
@@ -99,7 +116,7 @@ All 30 MLP pairs on MS MARCO (2-layer MLP with InfoNCE contrastive loss) were co
 
 ## Data Inventory
 
-### Complete Results (240 evaluations + 84 few-shot)
+### Complete Results (240 evaluations + 84 few-shot + 30 relative repr)
 
 | Dataset | Method | Pairs | Location |
 |---|---|---|---|
@@ -112,6 +129,7 @@ All 30 MLP pairs on MS MARCO (2-layer MLP with InfoNCE contrastive loss) were co
 | BEIR NFCorpus | Procrustes/LS | 30 | `beir_nfcorpus_procrustes/results.json` |
 | BEIR NFCorpus | Ridge | 30 | `beir_nfcorpus/results.json` |
 | Few-shot curve | Procrustes + Ridge | 84 | `fewshot_curve/results.json` |
+| Relative repr | Anchor-based | 30 | `relative_repr/results.json` |
 
 All result paths are relative to the `translate_results/` data directory.
 

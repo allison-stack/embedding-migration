@@ -28,6 +28,7 @@ E5->GTE (both 768-dim) scores 0.090 with Procrustes because E5 uses `query:`/`pa
 | Least-squares | Cross-dim compatible pairs | 1.006 (Qwen-4B->0.6B) | -- |
 | Ridge regression | Prefix-mismatched pairs | 0.961 (BGE->E5) | 0.814 (E5->GTE) |
 | MLP (InfoNCE) | None -- no improvement over linear | 0.942 (Qwen-4B->E5) | 0.824 (E5->GTE) |
+| Relative repr (1000 anchors) | None -- training-free but low quality | 0.588 (Qwen-4B->0.6B) | 0.000 (E5->GTE) |
 
 ### Cross-domain generalization
 
@@ -62,6 +63,7 @@ embedding-migration/
   embed.py               # Embed corpus/queries with any HF model
   translate.py           # Train translators (Procrustes, ridge, MLP) and evaluate recall
   fewshot_curve.py       # Few-shot learning curve experiment
+  relative_repr.py       # Relative representations (Moschella et al.) baseline
   prepare_corpus.py      # Convert MS MARCO to parquet + manifest
   prepare_corpus_1m.py   # Scale corpus to 1M passages
   prepare_beir.py        # Convert BEIR datasets to parquet + manifest
@@ -110,6 +112,9 @@ python translate.py --method ridge --eval-dataset scifact --results-dir results/
 
 # Few-shot learning curve
 python fewshot_curve.py --train-sizes 50 100 250 500 1000 2500 5000
+
+# Relative representations (training-free baseline)
+python relative_repr.py --anchor-sizes 50 100 250 500 1000
 ```
 
 ## Critical Invariant
