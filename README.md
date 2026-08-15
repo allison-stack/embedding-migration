@@ -57,6 +57,7 @@ Translators trained on MS MARCO and evaluated on BEIR datasets (SciFact, FiQA, N
 - **Metric**: recall@10 ratio = recall@10(translated queries, target docs) / recall@10(native target queries, target docs)
 - **Training**: 5,000 paired document embeddings (source, target) + all query embeddings
 - **Cross-domain**: BEIR SciFact (5,183 docs), FiQA (57,638 docs), NFCorpus (3,633 docs)
+- **Raw results**: [allisonzz/embedding-migration-results](https://huggingface.co/datasets/allisonzz/embedding-migration-results) on HuggingFace (354 evaluations)
 
 ## Repository Structure
 
