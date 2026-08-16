@@ -23,9 +23,9 @@ import pandas as pd
 
 from translate import (
     EMBED_DIR, CORPUS_DIR, MODELS,
-    load_embeddings, normalize, recall_at_k,
+    load_embeddings, normalize, recall_at_k, ndcg_at_k, eval_metrics,
     fit_procrustes, fit_ridge,
-    model_slug,
+    model_slug, _emb_cache,
 )
 
 RESULTS_DIR = Path("/workspace/data/translate_results/fewshot_curve")
@@ -84,9 +84,9 @@ def run_fewshot(source, target, train_sizes, methods=("procrustes", "ridge"),
     tgt_test_docs = tgt_docs[test_idx]
 
     # Native ceiling (computed once — same test set for all train sizes)
-    recall_native = recall_at_k(tgt_queries, tgt_test_docs, test_qrels, k=10)
+    recall_native, ndcg_native = eval_metrics(tgt_queries, tgt_test_docs, test_qrels, k=10)
     n_test_queries = test_qrels["query_row"].nunique()
-    print(f"  native ceiling: {recall_native:.5f} ({n_test_queries} queries, {len(test_idx)} test docs)")
+    print(f"  native ceiling: recall={recall_native:.5f} ndcg={ndcg_native:.5f} ({n_test_queries} queries, {len(test_idx)} test docs)")
 
     results = []
     for train_size in sorted(train_sizes):
@@ -116,10 +116,11 @@ def run_fewshot(source, target, train_sizes, methods=("procrustes", "ridge"),
             fit_time = time.time() - t0
 
             translated_queries = normalize(src_queries @ M)
-            recall_trans = recall_at_k(translated_queries, tgt_test_docs, test_qrels, k=10)
+            recall_trans, ndcg_trans = eval_metrics(translated_queries, tgt_test_docs, test_qrels, k=10)
             ratio = recall_trans / recall_native if recall_native > 0 else 0.0
+            ndcg_ratio = ndcg_trans / ndcg_native if ndcg_native > 0 else 0.0
 
-            print(f"  n={train_size:>5}  {method:>10}  ratio={ratio:.5f}  "
+            print(f"  n={train_size:>5}  {method:>10}  ratio={ratio:.5f}  ndcg_ratio={ndcg_ratio:.5f}  "
                   f"(trans={recall_trans:.5f}  native={recall_native:.5f})  {fit_time:.1f}s")
 
             results.append({
@@ -133,6 +134,9 @@ def run_fewshot(source, target, train_sizes, methods=("procrustes", "ridge"),
                 "recall@10_translated": round(recall_trans, 5),
                 "recall@10_native_target": round(recall_native, 5),
                 "ratio": round(ratio, 5),
+                "ndcg@10_translated": round(ndcg_trans, 5),
+                "ndcg@10_native_target": round(ndcg_native, 5),
+                "ndcg_ratio": round(ndcg_ratio, 5),
                 "fit_time_s": round(fit_time, 3),
                 "seed": seed,
             })
@@ -165,6 +169,7 @@ def main():
 
     all_results = []
     for src, tgt in pairs:
+        _emb_cache.clear()
         results = run_fewshot(src, tgt, args.train_sizes,
                               methods=args.methods, seed=args.seed)
         all_results.extend(results)
@@ -177,7 +182,9 @@ def main():
     if all_results:
         out_csv = results_dir / "results.csv"
         keys = ["source", "target", "method", "train_size",
-                "recall@10_translated", "recall@10_native_target", "ratio", "fit_time_s"]
+                "recall@10_translated", "recall@10_native_target", "ratio",
+                "ndcg@10_translated", "ndcg@10_native_target", "ndcg_ratio",
+                "fit_time_s"]
         with open(out_csv, "w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=keys, extrasaction="ignore")
             writer.writeheader()

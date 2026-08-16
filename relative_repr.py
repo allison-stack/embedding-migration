@@ -24,8 +24,8 @@ import torch
 
 from translate import (
     EMBED_DIR, CORPUS_DIR, MODELS,
-    load_embeddings, normalize, recall_at_k,
-    model_slug,
+    load_embeddings, normalize, recall_at_k, ndcg_at_k, eval_metrics,
+    model_slug, _emb_cache,
 )
 
 RESULTS_DIR = Path("/workspace/data/translate_results/relative_repr")
@@ -102,9 +102,9 @@ def run_relative_repr(source, target, anchor_sizes, seed=42):
 
     # Native ceiling: target queries vs target docs (both in native space)
     tgt_test_docs = tgt_docs[test_idx]
-    recall_native = recall_at_k(tgt_queries, tgt_test_docs, test_qrels, k=10)
+    recall_native, ndcg_native = eval_metrics(tgt_queries, tgt_test_docs, test_qrels, k=10)
     n_test_queries = test_qrels["query_row"].nunique()
-    print(f"  native ceiling: {recall_native:.5f} ({n_test_queries} queries, {len(test_idx)} test docs)")
+    print(f"  native ceiling: recall={recall_native:.5f} ndcg={ndcg_native:.5f} ({n_test_queries} queries, {len(test_idx)} test docs)")
 
     results = []
     for n_anchors in sorted(anchor_sizes):
@@ -128,19 +128,21 @@ def run_relative_repr(source, target, anchor_sizes, seed=42):
 
         compute_time = time.time() - t0
 
-        # Recall on relative representations
-        recall_rel = recall_at_k(rel_src_queries, rel_tgt_docs, test_qrels, k=10)
+        # Recall and NDCG on relative representations
+        recall_rel, ndcg_rel = eval_metrics(rel_src_queries, rel_tgt_docs, test_qrels, k=10)
         ratio = recall_rel / recall_native if recall_native > 0 else 0.0
+        ndcg_ratio = ndcg_rel / ndcg_native if ndcg_native > 0 else 0.0
 
         # Also compute "native relative" ceiling (both from target model)
         rel_tgt_queries = cosine_similarity_to_anchors(tgt_queries, tgt_anchor_embs)
         rel_tgt_queries = normalize(rel_tgt_queries)
-        recall_native_rel = recall_at_k(rel_tgt_queries, rel_tgt_docs, test_qrels, k=10)
+        recall_native_rel, ndcg_native_rel = eval_metrics(rel_tgt_queries, rel_tgt_docs, test_qrels, k=10)
         native_rel_ratio = recall_native_rel / recall_native if recall_native > 0 else 0.0
+        ndcg_native_rel_ratio = ndcg_native_rel / ndcg_native if ndcg_native > 0 else 0.0
 
         total_time = time.time() - t0
 
-        print(f"  anchors={n_anchors:>5}  cross-model={ratio:.5f}  "
+        print(f"  anchors={n_anchors:>5}  cross-model={ratio:.5f}  ndcg={ndcg_ratio:.5f}  "
               f"native-rel={native_rel_ratio:.5f}  "
               f"(recall={recall_rel:.5f}  native-rel-recall={recall_native_rel:.5f}  "
               f"native={recall_native:.5f})  {total_time:.1f}s")
@@ -157,6 +159,11 @@ def run_relative_repr(source, target, anchor_sizes, seed=42):
             "recall@10_native_target": round(recall_native, 5),
             "ratio_cross_model": round(ratio, 5),
             "ratio_native_relative": round(native_rel_ratio, 5),
+            "ndcg@10_cross_model": round(ndcg_rel, 5),
+            "ndcg@10_native_relative": round(ndcg_native_rel, 5),
+            "ndcg@10_native_target": round(ndcg_native, 5),
+            "ndcg_ratio_cross_model": round(ndcg_ratio, 5),
+            "ndcg_ratio_native_relative": round(ndcg_native_rel_ratio, 5),
             "compute_time_s": round(total_time, 3),
             "seed": seed,
         })
@@ -187,6 +194,7 @@ def main():
 
     all_results = []
     for src, tgt in pairs:
+        _emb_cache.clear()
         results = run_relative_repr(src, tgt, args.anchor_sizes, seed=args.seed)
         all_results.extend(results)
 
@@ -200,7 +208,10 @@ def main():
         keys = ["source", "target", "n_anchors",
                 "recall@10_cross_model", "recall@10_native_relative",
                 "recall@10_native_target", "ratio_cross_model",
-                "ratio_native_relative", "compute_time_s"]
+                "ratio_native_relative",
+                "ndcg@10_cross_model", "ndcg@10_native_relative",
+                "ndcg@10_native_target", "ndcg_ratio_cross_model",
+                "ndcg_ratio_native_relative", "compute_time_s"]
         with open(out_csv, "w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=keys, extrasaction="ignore")
             writer.writeheader()

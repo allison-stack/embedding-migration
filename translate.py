@@ -99,15 +99,21 @@ def load_embeddings(model_name: str, split: str, emb_dir: Path = None) -> np.nda
     return arr
 
 
-def recall_at_k(query_emb, doc_emb, qrels_df, k=10):
-    """Brute-force cosine recall@k (embeddings assumed L2-normalized)."""
+def _compute_scores(query_emb, doc_emb):
+    """GPU-accelerated cosine similarity matrix. Returns CPU numpy array."""
     import torch as _torch
     q = _torch.from_numpy(query_emb).cuda()
     d = _torch.from_numpy(doc_emb).cuda()
     scores = (q @ d.T).cpu().numpy()
     del q, d
+    _torch.cuda.empty_cache()
+    return scores
 
-    # Pre-compute top-k per unique query using argpartition (O(n) vs O(n log n))
+
+def recall_at_k(query_emb, doc_emb, qrels_df, k=10, _scores=None):
+    """Brute-force cosine recall@k (embeddings assumed L2-normalized)."""
+    scores = _scores if _scores is not None else _compute_scores(query_emb, doc_emb)
+
     unique_qis = qrels_df["query_row"].unique()
     topk_cache = {}
     for qi in unique_qis:
@@ -124,6 +130,34 @@ def recall_at_k(query_emb, doc_emb, qrels_df, k=10):
             hits += 1
         total += 1
     return hits / total if total > 0 else 0.0
+
+
+def ndcg_at_k(query_emb, doc_emb, qrels_df, k=10, _scores=None):
+    """Brute-force NDCG@k with binary relevance (embeddings assumed L2-normalized)."""
+    scores = _scores if _scores is not None else _compute_scores(query_emb, doc_emb)
+
+    grouped = qrels_df.groupby("query_row")["corpus_row"].apply(set)
+    discount = 1.0 / np.log2(np.arange(2, k + 2))
+
+    ndcg_sum = 0.0
+    for q_idx, relevant in grouped.items():
+        row = scores[int(q_idx)]
+        top_k_idx = np.argpartition(row, -k)[-k:]
+        ranked = top_k_idx[np.argsort(-row[top_k_idx])]
+        gains = np.array([1.0 if int(d) in relevant else 0.0 for d in ranked])
+        dcg = (gains * discount).sum()
+        idcg = discount[:min(k, len(relevant))].sum()
+        ndcg_sum += dcg / idcg if idcg > 0 else 0.0
+
+    return ndcg_sum / len(grouped)
+
+
+def eval_metrics(query_emb, doc_emb, qrels_df, k=10):
+    """Compute recall@k and NDCG@k from a single GPU pass."""
+    scores = _compute_scores(query_emb, doc_emb)
+    r = recall_at_k(query_emb, doc_emb, qrels_df, k=k, _scores=scores)
+    n = ndcg_at_k(query_emb, doc_emb, qrels_df, k=k, _scores=scores)
+    return r, n
 
 
 def normalize(X):
@@ -436,8 +470,8 @@ def run_pair(source, target, method, train_size=5000, val_frac=0.2, seed=42,
             print("  SKIP — no qrels in eval dataset")
             return None
 
-        recall_trans = recall_at_k(translated_queries, eval_tgt_docs, eval_qrels_df, k=10)
-        recall_native = recall_at_k(eval_tgt_queries, eval_tgt_docs, eval_qrels_df, k=10)
+        recall_trans, ndcg_trans = eval_metrics(translated_queries, eval_tgt_docs, eval_qrels_df, k=10)
+        recall_native, ndcg_native = eval_metrics(eval_tgt_queries, eval_tgt_docs, eval_qrels_df, k=10)
 
     else:
         # ── In-domain evaluation on MS MARCO test split (original behavior) ──
@@ -464,14 +498,14 @@ def run_pair(source, target, method, train_size=5000, val_frac=0.2, seed=42,
 
         tgt_test_docs = tgt_docs[test_idx]
 
-        recall_trans = recall_at_k(translated_queries, tgt_test_docs, test_qrels, k=10)
-
-        # Native ceiling: target queries against target test docs
-        recall_native = recall_at_k(tgt_queries, tgt_test_docs, test_qrels, k=10)
+        recall_trans, ndcg_trans = eval_metrics(translated_queries, tgt_test_docs, test_qrels, k=10)
+        recall_native, ndcg_native = eval_metrics(tgt_queries, tgt_test_docs, test_qrels, k=10)
 
     ratio = recall_trans / recall_native if recall_native > 0 else 0.0
+    ndcg_ratio = ndcg_trans / ndcg_native if ndcg_native > 0 else 0.0
 
     print(f"  recall@10: translated={recall_trans:.5f}  native={recall_native:.5f}  ratio={ratio:.5f}")
+    print(f"  ndcg@10:   translated={ndcg_trans:.5f}  native={ndcg_native:.5f}  ratio={ndcg_ratio:.5f}")
 
     result = {
         "source": source,
@@ -486,6 +520,9 @@ def run_pair(source, target, method, train_size=5000, val_frac=0.2, seed=42,
         "recall@10_translated": round(recall_trans, 5),
         "recall@10_native_target": round(recall_native, 5),
         "ratio": round(ratio, 5),
+        "ndcg@10_translated": round(ndcg_trans, 5),
+        "ndcg@10_native_target": round(ndcg_native, 5),
+        "ndcg_ratio": round(ndcg_ratio, 5),
         **extra_info,
     }
     return result
@@ -557,6 +594,7 @@ def main():
     all_results = []
     for method in methods:
         for src, tgt in pairs:
+            _emb_cache.clear()
             result = run_pair(src, tgt, method,
                               train_size=args.train_size,
                               val_frac=args.val_frac,
@@ -578,6 +616,7 @@ def main():
         out_csv = results_dir / "results.csv"
         keys = ["method", "source", "target", "eval_dataset", "src_dim", "tgt_dim",
                 "recall@10_translated", "recall@10_native_target", "ratio",
+                "ndcg@10_translated", "ndcg@10_native_target", "ndcg_ratio",
                 "fit_time_s", "train_size"]
         # Only include keys that exist in results
         keys = [k for k in keys if k in all_results[0]]

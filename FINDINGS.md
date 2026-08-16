@@ -1,10 +1,10 @@
 # Embedding Migration: Findings
 
-**Last updated:** 2026-08-14
+**Last updated:** 2026-08-16
 
 ## Project Question
 
-Can you migrate a vector database to a new embedding model without re-embedding the whole corpus? We embedded ~1M MS MARCO passages with 6 models across 3 dimensionalities, trained linear translators to map between embedding spaces, and measured recall@10 ratio (translated / native ceiling) as the core metric.
+Can you migrate a vector database to a new embedding model without re-embedding the whole corpus? We embedded ~1M MS MARCO passages with 6 models across 3 dimensionalities, trained linear translators to map between embedding spaces, and measured recall@10 ratio and NDCG@10 ratio (translated / native ceiling) as the core metrics.
 
 ## Models
 
@@ -17,7 +17,7 @@ Can you migrate a vector database to a new embedding model without re-embedding 
 | Qwen/Qwen3-Embedding-0.6B | 1024 | instruction format | none |
 | Qwen/Qwen3-Embedding-4B | 2560 | instruction format | none |
 
-**Native ceilings (recall@10 on 1M corpus):** E5=0.885, BGE=0.897, GTE=0.905, Nomic=0.897, Qwen-0.6B=0.887, Qwen-4B=0.901
+**Native ceilings (recall@10 on 1M corpus):** E5=0.874, BGE=0.889, GTE=0.897, Nomic=0.884, Qwen-0.6B=0.871, Qwen-4B=0.887
 
 ## Key Findings
 
@@ -86,8 +86,8 @@ Translators trained on MS MARCO and evaluated on BEIR datasets show consistent d
 |---|---|---|---|---|
 | BGE -> E5 (proc) | 0.974 | 0.948 | 0.973 | 0.936 |
 | Qwen-4B -> Qwen-0.6B (proc) | 1.006 | 1.011 | 0.942 | 1.011 |
-| E5 -> GTE (ridge) | 0.814 | 0.769 | 0.714 | 0.653 |
-| Qwen-4B -> E5 (ridge) | 0.918 | 0.888 | 0.822 | 0.855 |
+| E5 -> GTE (ridge) | 0.814 | 0.764 | 0.580 | 0.658 |
+| Qwen-4B -> E5 (ridge) | 0.918 | 0.888 | 0.755 | 0.856 |
 
 Qwen-family pairs generalize well. Prefix-mismatched pairs degrade the most on financial text (FiQA).
 
